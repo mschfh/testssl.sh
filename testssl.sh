@@ -6200,6 +6200,9 @@ run_protocols() {
      if [[ $ret_val_tls13 -eq 0 ]] || [[ $ret_val_tls13 -eq 5 ]]; then
           offers_tls13=true             # This variable comes in handy for further if statements below
      fi
+     if [[ $DEBUG -ge 2 ]]; then
+          printf 'TLS13 debug: openssl=%s pretest=%s protocols=%s\n' "$OPENSSL" "$ret_val_tls13" "$PROTOS_OFFERED" >&2
+     fi
      # Done with pretesting TLS 1.2 and 1.3.
 
      pr_bold " TLS 1.2    ";
@@ -6363,6 +6366,9 @@ run_protocols() {
                               fileout "$jsonID" "INFO" "offered with $drafts_offered_str"
                          fi
                     else
+                         if [[ $DEBUG -ge 2 ]]; then
+                              printf 'TLS13 debug: no version recorded; protocols=%s serverhello=%s\n' "$PROTOS_OFFERED" "${TLS_SERVER_HELLO:0:160}" >&2
+                         fi
                          pr_warning "Unexpected results"; outln "$debug_recomm"
                          fileout "$jsonID" "WARN" "unexpected results"
                     fi

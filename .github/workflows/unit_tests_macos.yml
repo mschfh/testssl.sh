@@ -24,6 +24,7 @@ on:
   push:
     branches:
       - 3.3dev
+      - debug/macos-tls13
 
 permissions:
   contents: read
@@ -64,4 +65,21 @@ jobs:
 
       - name: run it
         run: |
-          prove -j8 --timer -v t 2>&1
+          if [[ "$GITHUB_REF" == refs/heads/debug/macos-tls13 ]]; then
+            prove --timer -v t/12_diff_opensslversions.t 2>&1
+          else
+            prove -j8 --timer -v t 2>&1
+          fi
+
+      - name: Capture TLS 1.3 diagnostics
+        if: ${{ always() && github.ref == 'refs/heads/debug/macos-tls13' }}
+        run: bash utils/debug_macos_tls13.sh
+
+      - name: Upload TLS 1.3 diagnostics
+        if: ${{ always() && github.ref == 'refs/heads/debug/macos-tls13' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-tls13-debug
+          path: macos-tls13-debug/
+          if-no-files-found: warn
+          retention-days: 7
