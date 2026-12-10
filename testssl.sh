@@ -808,6 +808,21 @@ debugme() {
 
 debugme1() { [[ "$DEBUG" -ge 1 ]] && "$@" >&2; }
 
+trace_tls13_probe() {
+     local phase="$1" status="$2" record=""
+     [[ -n ${TESTSSL_TLS13_TRACE_DIR:-} ]] || return 0
+     TESTSSL_TLS13_TRACE_SEQ=$((${TESTSSL_TLS13_TRACE_SEQ:-0}+1))
+     record="$TESTSSL_TLS13_TRACE_DIR/$TESTSSL_TLS13_TRACE_SEQ-$phase"
+     {
+          printf 'phase=%s status=%s pid=%s seconds=%s ip=%s openssl=%s\n' "$phase" "$status" "$$" "$SECONDS" "$NODEIP" "$OPENSSL"
+          printf 'protocols=%s detected=%s key_share=%s debug=%s\n' "$PROTOS_OFFERED" "$DETECTED_TLS_VERSION" "$KEY_SHARE_EXTN_NR" "$DEBUG"
+          printf 'serverhello=%s\n' "$TLS_SERVER_HELLO"
+     } >> "$TESTSSL_TLS13_TRACE_DIR/probes.log"
+     [[ -s "$SOCK_REPLY_FILE" ]] && cp "$SOCK_REPLY_FILE" "$record.reply.bin"
+     return 0
+}
+
+
 hex2dec() {
      echo $((16#$1))
 }
@@ -5829,7 +5844,7 @@ run_protocols() {
      local tls13_ciphers_to_test=""
      local i drafts_offered=""  drafts_offered_str="" supported_versions debug_recomm=""
      local tls12_detected_version
-     local -i ret=0 ret_val_ssl3 ret_val_tls1 ret_val_tls11 ret_val_tls12=0 ret_val_tls13=0
+     local -i ret=0 ret_val_ssl3 ret_val_tls1 ret_val_tls11 ret_val_tls12=0 ret_val_tls13=0 tls13_probe_status=0
      local offers_tls13=false
      local jsonID="SSLv2"
 
@@ -6203,6 +6218,7 @@ run_protocols() {
      if [[ $DEBUG -ge 2 ]]; then
           printf 'TLS13 debug: openssl=%s pretest=%s protocols=%s\n' "$OPENSSL" "$ret_val_tls13" "$PROTOS_OFFERED" >&2
      fi
+     trace_tls13_probe pretest "$ret_val_tls13"
      # Done with pretesting TLS 1.2 and 1.3.
 
      pr_bold " TLS 1.2    ";
@@ -6322,7 +6338,9 @@ run_protocols() {
                          [[ -z "$supported_versions" ]] && break
                          supported_versions="00, 2b, 00, $(printf "%02x" $((${#supported_versions}/3+1))), $(printf "%02x" $((${#supported_versions}/3))) $supported_versions"
                          tls_sockets "04" "$TLS13_CIPHER" "" "$supported_versions"
-                         [[ $? -eq 0 ]] || break
+                         tls13_probe_status=$?
+                         trace_tls13_probe identify-early-drafts "$tls13_probe_status"
+                         [[ $tls13_probe_status -eq 0 ]] || break
                          if [[ "${TLS_SERVER_HELLO:8:3}" == 7F1 ]]; then
                               drafts_offered+=" ${TLS_SERVER_HELLO:8:4} "
                          elif [[ "$TLS_SERVER_HELLO" =~ 002B00027F1[2-6] ]]; then
@@ -6339,7 +6357,9 @@ run_protocols() {
                          [[ -z "$supported_versions" ]] && break
                          supported_versions="00, 2b, 00, $(printf "%02x" $((${#supported_versions}/3+1))), $(printf "%02x" $((${#supported_versions}/3))) $supported_versions"
                          tls_sockets "04" "$TLS13_CIPHER" "" "$supported_versions"
-                         [[ $? -eq 0 ]] || break
+                         tls13_probe_status=$?
+                         trace_tls13_probe identify-final "$tls13_probe_status"
+                         [[ $tls13_probe_status -eq 0 ]] || break
                          if [[ "$TLS_SERVER_HELLO" =~ 002B00020304 ]]; then
                               drafts_offered+=" 0304 "
                          elif [[ "$TLS_SERVER_HELLO" =~ 002B00027F1[7-9A-C] ]]; then
@@ -6369,6 +6389,7 @@ run_protocols() {
                          if [[ $DEBUG -ge 2 ]]; then
                               printf 'TLS13 debug: no version recorded; protocols=%s serverhello=%s\n' "$PROTOS_OFFERED" "${TLS_SERVER_HELLO:0:160}" >&2
                          fi
+                         trace_tls13_probe unexpected-results "$ret_val_tls13"
                          pr_warning "Unexpected results"; outln "$debug_recomm"
                          fileout "$jsonID" "WARN" "unexpected results"
                     fi
@@ -22442,6 +22463,9 @@ calc_scantime() {
 }
 
 cleanup() {
+     if [[ -n ${TESTSSL_TLS13_TRACE_DIR:-} && -d "$TEMPDIR" ]]; then
+          cp -R "$TEMPDIR" "$TESTSSL_TLS13_TRACE_DIR/"
+     fi
      # If parallel mass testing is being performed, then the child tests need
      # to be killed before $TEMPDIR is deleted. Otherwise, error messages
      # will be created if testssl.sh is stopped before all testing is complete.
@@ -23974,7 +23998,7 @@ sclient_auth() {
 # wants to do pure openssl based tests.
 #
 determine_optimal_sockets_params() {
-     local -i ret1=1 ret2=1 ret3=1
+     local -i ret1=1 ret2=1 ret3=1 tls13_probe_status=0
      local i proto cipher_offered
      local all_failed=true
 
@@ -23988,13 +24012,17 @@ determine_optimal_sockets_params() {
      # sent.
      KEY_SHARE_EXTN_NR="33"
      tls_sockets "04" "$TLS13_CIPHER" "" "00, 2b, 00, 0f, 0e, 03,04, 7f,1c, 7f,1b, 7f,1a, 7f,19, 7f,18, 7f,17"
-     if [[ $? -eq 0 ]]; then
+     tls13_probe_status=$?
+     trace_tls13_probe initial-final "$tls13_probe_status"
+     if [[ $tls13_probe_status -eq 0 ]]; then
           add_proto_offered tls1_3 yes
           all_failed=false
      else
           KEY_SHARE_EXTN_NR="28"
           tls_sockets "04" "$TLS13_CIPHER" "" "00, 2b, 00, 0b, 0a, 7f,16, 7f,15, 7f,14, 7f,13, 7f,12"
-          if [[ $? -eq 0 ]]; then
+          tls13_probe_status=$?
+          trace_tls13_probe initial-drafts "$tls13_probe_status"
+          if [[ $tls13_probe_status -eq 0 ]]; then
                add_proto_offered tls1_3 yes
                all_failed=false
           else

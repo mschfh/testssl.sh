@@ -8,13 +8,23 @@ use strict;
 use warnings;
 use Test::More;
 use File::Temp qw(tempdir);
+use File::Path qw(make_path);
 use Data::Dumper;
 use Text::Diff;
 
 my $tests = 0;
-my $report_dir = tempdir("testssl-reports.XXXXXX", TMPDIR => 1, CLEANUP => 1);
+my $diagnostic_dir = $ENV{TESTSSL_COMPARISON_DIAGNOSTICS};
+make_path($diagnostic_dir) if $diagnostic_dir;
+my $report_dir = $diagnostic_dir
+    ? tempdir("comparison.XXXXXX", DIR => $diagnostic_dir, CLEANUP => 0)
+    : tempdir("testssl-reports.XXXXXX", TMPDIR => 1, CLEANUP => 1);
 my $prg="./testssl.sh";
 my $check2run="--protocols --std --server-preference --fs --header --vulnerable --ids-friendly --phone-out --client-simulation -q --ip=one --color 0 --csvfile";
+if ($ENV{TESTSSL_COMPARISON_IP}) {
+    my $ip = $ENV{TESTSSL_COMPARISON_IP};
+    die "Invalid diagnostic IPv4 address" unless $ip =~ /\A[0-9]+(?:\.[0-9]+){3}\z/;
+    $check2run =~ s/--ip=one/--ip=$ip/;
+}
 my $csvfile="$report_dir/tmp.csv";
 my $csvfile2="$report_dir/tmp2.csv";
 my $cat_csvfile="";
@@ -33,8 +43,8 @@ die "Unable to open $prg" unless -f $prg;
 die "Unable to open $distro_openssl" unless -f $distro_openssl;
 
 # Provide proper start conditions
-unlink $csvfile;
-unlink $csvfile2;
+unlink $csvfile unless $diagnostic_dir;
+unlink $csvfile2 unless $diagnostic_dir;
 
 #1 run
 if ( $os eq "linux" ){
@@ -60,14 +70,14 @@ if ( $os eq "linux" ){
           die ("No alternative version to LibreSSL found");
      }
 }
-system("@args") == 0
+run_scan("@args", "first") == 0
      or die ("FAILED: \"@args\"");
 
 
 # 2 (LibreSSL in case of MacOS, /usr/bin/openssl for Linux)
 printf "\n%s\n", "Test with $distro_openssl against \"$uri\" and save it";
 @args="$prg $check2run \"$csvfile2\" --openssl=$distro_openssl $uri >/dev/null";
-system("@args") == 0
+run_scan("@args", "second") == 0
      or die ("FAILED: \"@args\" ");
 
 $cat_csvfile  = `cat "$csvfile"`;
@@ -127,8 +137,8 @@ $diff = diff \$cat_csvfile, \$cat_csvfile2;
 ok( $cat_csvfile eq $cat_csvfile2, "Check whether CSV outputs match" ) or
      diag ("\n%s\n", "$diff");
 
-unlink $csvfile;
-unlink $csvfile2;
+unlink $csvfile unless $diagnostic_dir;
+unlink $csvfile2 unless $diagnostic_dir;
 
 $tests++;
 done_testing($tests);
@@ -137,3 +147,23 @@ printf "\n";
 
 #  vim:ts=5:sw=5:expandtab
 
+
+sub run_scan {
+    my ($command, $label) = @_;
+    return system($command) unless $diagnostic_dir;
+    my $capture = "$report_dir/$label";
+    make_path($capture);
+    my $quoted = $capture;
+    $quoted =~ s/'/'"'"'/g;
+    $quoted = "'$quoted'";
+    $command =~ s{>/dev/null\z}{> $quoted/stdout.log 2> $quoted/stderr.log};
+    local $ENV{TESTSSL_TLS13_TRACE_DIR} = $capture;
+    open my $fh, ">", "$capture/command.txt" or die $!;
+    print {$fh} "$command\n";
+    close $fh;
+    my $status = system($command);
+    open my $status_fh, ">", "$capture/status.txt" or die $!;
+    print {$status_fh} "$status\n";
+    close $status_fh;
+    return $status;
+}

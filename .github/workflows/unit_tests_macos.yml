@@ -63,17 +63,44 @@ jobs:
           cpanm --notest Text::Diff
           cpanm --notest IPC::Run3
 
+      - name: Select diagnostic target
+        if: ${{ github.ref == 'refs/heads/debug/macos-tls13' }}
+        run: |
+          ip=$(dig +short A google.com | awk '/^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/ {print; exit}')
+          [[ -n "$ip" ]]
+          echo "TESTSSL_COMPARISON_IP=$ip" >> "$GITHUB_ENV"
+          mkdir -p macos-tls13-debug
+          {
+            git rev-parse HEAD
+            echo "Target: google.com ($ip)"
+            /opt/homebrew/bin/openssl.NOPE version -a
+            /usr/bin/openssl version -a
+            sysctl hw.ncpu hw.memsize
+          } > macos-tls13-debug/environment.txt
+
       - name: run it
         run: |
           if [[ "$GITHUB_REF" == refs/heads/debug/macos-tls13 ]]; then
-            prove --timer -v t/12_diff_opensslversions.t 2>&1
+            mkdir -p macos-tls13-debug/serial-before
+            export TESTSSL_COMPARISON_DIAGNOSTICS="$PWD/macos-tls13-debug/serial-before"
+            prove --timer -v t/12_diff_opensslversions.t 2>&1 | tee macos-tls13-debug/serial-before/prove.log
           else
             prove -j8 --timer -v t 2>&1
           fi
 
-      - name: Capture TLS 1.3 diagnostics
+      - name: Compare under parallel load
         if: ${{ always() && github.ref == 'refs/heads/debug/macos-tls13' }}
-        run: bash utils/debug_macos_tls13.sh
+        run: |
+          mkdir -p macos-tls13-debug/parallel
+          export TESTSSL_COMPARISON_DIAGNOSTICS="$PWD/macos-tls13-debug/parallel"
+          prove -j8 --timer -v t 2>&1 | tee macos-tls13-debug/parallel/prove.log
+
+      - name: Compare again without parallel load
+        if: ${{ always() && github.ref == 'refs/heads/debug/macos-tls13' }}
+        run: |
+          mkdir -p macos-tls13-debug/serial-after
+          export TESTSSL_COMPARISON_DIAGNOSTICS="$PWD/macos-tls13-debug/serial-after"
+          prove --timer -v t/12_diff_opensslversions.t 2>&1 | tee macos-tls13-debug/serial-after/prove.log
 
       - name: Upload TLS 1.3 diagnostics
         if: ${{ always() && github.ref == 'refs/heads/debug/macos-tls13' }}
